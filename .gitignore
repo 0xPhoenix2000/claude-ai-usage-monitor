@@ -1,0 +1,11 @@
+# Build output
+*.exe
+bin/
+obj/
+*.user
+.vs/
+
+# Local runtime files (usage data and logs)
+status.txt
+usage.json
+*.log
