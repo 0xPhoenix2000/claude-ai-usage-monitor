@@ -60,8 +60,8 @@ public sealed class WidgetProvider : IWidgetProvider
     public void Activate(WidgetContext ctx) => _ = RefreshAsync(true); // board opened
     public void Deactivate(string widgetId) { }
 
-    // Uses the result shared with the tray app when it is fresh enough, waits out a
-    // shared back-off after an HTTP 429, and only otherwise asks Anthropic.
+    // Uses the saved result when it is fresh enough, waits out the back-off after an
+    // HTTP 429, and only otherwise asks Anthropic.
     static async Task RefreshAsync(bool manual)
     {
         if (Interlocked.Exchange(ref refreshing, 1) == 1) return;

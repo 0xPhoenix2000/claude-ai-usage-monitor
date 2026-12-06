@@ -7,7 +7,7 @@ record UsageWindow(string Label, int PercentUsed, DateTimeOffset? ResetsAt);
 record UsageSnapshot(string Plan, List<UsageWindow> Windows, DateTimeOffset UpdatedAt);
 
 // Reads the Claude Code login (fresh each time, never stored elsewhere) and asks
-// Anthropic for the account's plan usage. Same source as the tray app.
+// Anthropic for the account's plan usage.
 static class UsageClient
 {
     const string UsageUrl = "https://api.anthropic.com/api/oauth/usage";

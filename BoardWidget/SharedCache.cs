@@ -3,8 +3,9 @@ using System.Text.Json.Nodes;
 
 namespace ClaudeAIUsageWidget;
 
-// The usage result shared with the tray app, in %USERPROFILE%\.claude-ai-usage\cache.json,
-// so the two apps never fetch twice. It also holds the shared back-off after an HTTP 429.
+// The last usage result, saved in %USERPROFILE%\.claude-ai-usage\cache.json so it survives
+// restarts of the widget and isn't fetched more often than needed. It also holds the
+// back-off after an HTTP 429.
 // Format: { plan, updatedAt, windows: [{ label, percentUsed, resetsAt }], failures, backoffUntil }
 static class SharedCache
 {
