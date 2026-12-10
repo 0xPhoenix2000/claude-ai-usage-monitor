@@ -24,8 +24,7 @@ public sealed class WidgetProvider : IWidgetProvider
     static DateTime expiredFileStamp;
     static FileSystemWatcher? credWatcher;
     const string ExpiredMessage =
-        "Your Claude login has expired. Click Renew login: Claude Code opens in a terminal and renews it " +
-        "as it starts. This updates by itself once that's done; you can then close the terminal.";
+        "Claude login expired. Click Renew login, let Claude Code start, then close it.";
 
     public WidgetProvider()
     {
@@ -254,12 +253,12 @@ static class Templates
       "body": [
         { "type": "TextBlock", "text": "${first.left}", "size": "ExtraLarge", "weight": "Bolder", "color": "${first.color}" },
         { "type": "TextBlock", "text": "${first.label}", "spacing": "None" },
-        { "type": "TextBlock", "text": "${first.bar}", "color": "${first.color}", "spacing": "Small" },
-        { "type": "TextBlock", "text": "${first.detail}", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "None" },
-        { "type": "TextBlock", "text": "${error}", "color": "Attention", "size": "Small", "wrap": true, "$when": "${error != ''}" }
+        { "type": "TextBlock", "text": "${first.bar}", "color": "${first.color}", "spacing": "Small", "$when": "${!loginExpired}" },
+        { "type": "TextBlock", "text": "${first.detail}", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "None", "$when": "${!loginExpired}" },
+        { "type": "TextBlock", "text": "${error}", "color": "Attention", "size": "Small", "wrap": true, "$when": "${error != ''}" },
+        { "type": "ActionSet", "spacing": "Small", "$when": "${loginExpired}", "actions": [ { "type": "Action.Execute", "title": "Renew login", "verb": "renew", "style": "positive" } ] }
       ],
       "actions": [
-        { "type": "Action.Execute", "title": "Renew login", "verb": "renew", "$when": "${loginExpired}" },
         { "type": "Action.Execute", "title": "Refresh", "verb": "refresh", "$when": "${!loginExpired}" }
       ]
     }
@@ -289,10 +288,10 @@ static class Templates
           ]
         },
         { "type": "TextBlock", "text": "${error}", "color": "Attention", "size": "Small", "wrap": true, "$when": "${error != ''}" },
+        { "type": "ActionSet", "spacing": "Small", "$when": "${loginExpired}", "actions": [ { "type": "Action.Execute", "title": "Renew login", "verb": "renew", "style": "positive" } ] },
         { "type": "TextBlock", "text": "${footer}", "isSubtle": true, "size": "Small" }
       ],
       "actions": [
-        { "type": "Action.Execute", "title": "Renew login", "verb": "renew", "$when": "${loginExpired}" },
         { "type": "Action.Execute", "title": "Refresh", "verb": "refresh", "$when": "${!loginExpired}" }
       ]
     }
