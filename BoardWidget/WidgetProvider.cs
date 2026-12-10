@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Windows.Widgets;
@@ -18,6 +19,14 @@ public sealed class WidgetProvider : IWidgetProvider
     static string? rateNote;
     static int refreshing;
 
+    // Expired login: no request is sent until Claude Code has rewritten its login file.
+    static bool loginExpired;
+    static DateTime expiredFileStamp;
+    static FileSystemWatcher? credWatcher;
+    const string ExpiredMessage =
+        "Your Claude login has expired. Click Renew login: Claude Code opens in a terminal and renews it " +
+        "as it starts. This updates by itself once that's done; you can then close the terminal.";
+
     public WidgetProvider()
     {
         // After a restart, pick up widgets the board already has pinned.
@@ -25,8 +34,55 @@ public sealed class WidgetProvider : IWidgetProvider
             lock (Gate) Widgets[info.WidgetContext.Id] = info.WidgetContext.Size;
 
         lock (Gate)
+        {
             // Checks every minute; fetches only when the shared result is old enough.
             refreshTimer ??= new Timer(_ => _ = RefreshAsync(false), null, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+            if (credWatcher == null) WatchCredentials();
+        }
+    }
+
+    // Refresh as soon as Claude Code rewrites its login file (e.g. after renewing it).
+    static void WatchCredentials()
+    {
+        try
+        {
+            credWatcher = new FileSystemWatcher(UsageClient.CredentialsFolder, UsageClient.CredentialsFileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+            };
+            FileSystemEventHandler onChange = (s, e) =>
+            {
+                if (!loginExpired) return;
+                Log.Write("login file changed, retrying");
+                // Let Claude Code finish writing the file first.
+                Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => RefreshAsync(true));
+            };
+            credWatcher.Changed += onChange;
+            credWatcher.Created += onChange;
+            credWatcher.Renamed += (s, e) => onChange(s, e);
+            credWatcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) { Log.Write("can't watch the login file: " + ex.Message); }
+    }
+
+    // Opens Claude Code in a terminal; starting it renews an expired login.
+    static void OpenClaudeCode()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var exe = Path.Combine(home, ".local", "bin", "claude.exe");
+        if (!File.Exists(exe)) exe = "claude"; // installed elsewhere, found on PATH
+        try
+        {
+            Process.Start(new ProcessStartInfo("wt.exe", $"--title \"Renew Claude login\" \"{exe}\"")
+            { UseShellExecute = true, WorkingDirectory = home });
+        }
+        catch
+        {
+            // No Windows Terminal: use a plain PowerShell window.
+            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoExit -Command \"& '{exe}'\"")
+            { UseShellExecute = true, WorkingDirectory = home });
+        }
+        Log.Write("opened Claude Code to renew the login");
     }
 
     public void CreateWidget(WidgetContext ctx)
@@ -48,6 +104,7 @@ public sealed class WidgetProvider : IWidgetProvider
     public void OnActionInvoked(WidgetActionInvokedArgs args)
     {
         if (args.Verb == "refresh") _ = RefreshAsync(true);
+        else if (args.Verb == "renew") OpenClaudeCode();
     }
 
     public void OnWidgetContextChanged(WidgetContextChangedArgs args)
@@ -67,12 +124,21 @@ public sealed class WidgetProvider : IWidgetProvider
         if (Interlocked.Exchange(ref refreshing, 1) == 1) return;
         try
         {
-            if (SharedCache.IsFresh(manual))
+            bool renewed = false;
+            if (loginExpired)
+            {
+                if (UsageClient.CredentialsWriteTime() == expiredFileStamp)
+                    return; // still the expired login: don't ask Anthropic, just keep showing the button
+                loginExpired = false; // Claude Code rewrote its login: try it straight away
+                renewed = true;
+            }
+
+            if (!renewed && SharedCache.IsFresh(manual))
             {
                 last = SharedCache.Load();
                 lastError = null;
             }
-            else if (SharedCache.BackoffUntil() is { } until)
+            else if (!renewed && SharedCache.BackoffUntil() is { } until)
             {
                 last ??= SharedCache.Load();
                 rateNote = "rate-limited, next try " + until.ToLocalTime().ToString("HH:mm");
@@ -85,6 +151,15 @@ public sealed class WidgetProvider : IWidgetProvider
                 rateNote = null;
                 Log.Write("fetch OK");
             }
+        }
+        catch (LoginExpiredException)
+        {
+            loginExpired = true;
+            expiredFileStamp = UsageClient.CredentialsWriteTime();
+            last ??= SharedCache.Load();
+            lastError = ExpiredMessage;
+            rateNote = null;
+            Log.Write("login expired, waiting for Claude Code to renew it");
         }
         catch (RateLimitedException ex)
         {
@@ -129,7 +204,10 @@ public sealed class WidgetProvider : IWidgetProvider
                     label = w.Label,
                     left = (100 - w.PercentUsed) + "% left",
                     bar = Bar(w.PercentUsed),
-                    detail = w.PercentUsed + "% used" + (w.ResetsAt is { } r ? " · resets in " + Until(r) : ""),
+                    detail = w.ResetsAt is { } r && r <= DateTimeOffset.Now
+                        // The limit has reset since these numbers were fetched: they're out of date.
+                        ? $"{w.PercentUsed}% used before it reset at {r.ToLocalTime():HH:mm} · new numbers on next update"
+                        : w.PercentUsed + "% used" + (w.ResetsAt is { } r2 ? " · resets in " + Until(r2) : ""),
                     color = Color(w.PercentUsed),
                 });
         var first = rows.Count > 0 ? rows[0] : new { label = "5-hour limit", left = "–", bar = Bar(0), detail = "Loading…", color = "Default" };
@@ -143,6 +221,7 @@ public sealed class WidgetProvider : IWidgetProvider
                 s == null ? null : "Updated " + s.UpdatedAt.ToLocalTime().ToString("HH:mm"), rateNote }
                 .Where(x => !string.IsNullOrEmpty(x))),
             error = lastError ?? "",
+            loginExpired,
         });
     }
 
@@ -179,7 +258,10 @@ static class Templates
         { "type": "TextBlock", "text": "${first.detail}", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "None" },
         { "type": "TextBlock", "text": "${error}", "color": "Attention", "size": "Small", "wrap": true, "$when": "${error != ''}" }
       ],
-      "actions": [ { "type": "Action.Execute", "title": "Refresh", "verb": "refresh" } ]
+      "actions": [
+        { "type": "Action.Execute", "title": "Renew login", "verb": "renew", "$when": "${loginExpired}" },
+        { "type": "Action.Execute", "title": "Refresh", "verb": "refresh", "$when": "${!loginExpired}" }
+      ]
     }
     """;
 
@@ -209,7 +291,10 @@ static class Templates
         { "type": "TextBlock", "text": "${error}", "color": "Attention", "size": "Small", "wrap": true, "$when": "${error != ''}" },
         { "type": "TextBlock", "text": "${footer}", "isSubtle": true, "size": "Small" }
       ],
-      "actions": [ { "type": "Action.Execute", "title": "Refresh", "verb": "refresh" } ]
+      "actions": [
+        { "type": "Action.Execute", "title": "Renew login", "verb": "renew", "$when": "${loginExpired}" },
+        { "type": "Action.Execute", "title": "Refresh", "verb": "refresh", "$when": "${!loginExpired}" }
+      ]
     }
     """;
 }

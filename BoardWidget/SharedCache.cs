@@ -87,6 +87,8 @@ static class SharedCache
     }
 }
 
+class LoginExpiredException() : Exception("login expired");
+
 class RateLimitedException(TimeSpan? retryAfter) : Exception("rate-limited")
 {
     public TimeSpan? RetryAfter { get; } = retryAfter;

@@ -24,6 +24,15 @@ static class UsageClient
     static string CredPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", ".credentials.json");
 
+    // When Claude Code last rewrote its login file (it does so when it renews the login).
+    public static DateTime CredentialsWriteTime()
+    {
+        try { return File.GetLastWriteTimeUtc(CredPath); } catch { return DateTime.MinValue; }
+    }
+
+    public static string CredentialsFolder => Path.GetDirectoryName(CredPath)!;
+    public static string CredentialsFileName => Path.GetFileName(CredPath);
+
     public static async Task<UsageSnapshot> FetchAsync()
     {
         string token;
@@ -33,12 +42,18 @@ static class UsageClient
             using var creds = JsonDocument.Parse(await File.ReadAllTextAsync(CredPath));
             var oauth = creds.RootElement.GetProperty("claudeAiOauth");
             token = oauth.GetProperty("accessToken").GetString() ?? throw new Exception("empty token");
+            // Don't send a login that has already expired: it only earns a 401 (and,
+            // repeated, a 429). expiresAt is in milliseconds since 1970.
+            if (oauth.TryGetProperty("expiresAt", out var exp) && exp.TryGetInt64(out var ms) &&
+                DateTimeOffset.FromUnixTimeMilliseconds(ms) < DateTimeOffset.UtcNow)
+                throw new LoginExpiredException();
             if (oauth.TryGetProperty("subscriptionType", out var sub) && sub.ValueKind == JsonValueKind.String)
             {
                 var s = sub.GetString() ?? "";
                 plan = s.Length > 0 ? char.ToUpper(s[0]) + s[1..] : "";
             }
         }
+        catch (LoginExpiredException) { throw; }
         catch (Exception ex)
         {
             throw new Exception("Can't read your Claude login (" + ex.GetType().Name + "). Open Claude Code once.");
@@ -52,9 +67,10 @@ static class UsageClient
         using var resp = await Http.SendAsync(req);
         if ((int)resp.StatusCode == 429)
             throw new RateLimitedException(resp.Headers.RetryAfter?.Delta);
+        if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            throw new LoginExpiredException();
         if (!resp.IsSuccessStatusCode)
-            throw new Exception("Usage request failed: HTTP " + (int)resp.StatusCode +
-                (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized ? " (login expired, open Claude Code to renew it)" : ""));
+            throw new Exception("Usage request failed: HTTP " + (int)resp.StatusCode);
 
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
         var windows = new List<UsageWindow>();
